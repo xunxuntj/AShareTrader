@@ -14,7 +14,7 @@ import requests
 from ashare_trader.execution.signal_runner import compute_entry_guidance
 from ashare_trader.models import Asset, DataHealthRecord, Position, TradeInstruction
 
-DEFAULT_DASHBOARD_URL = "https://asharerider.streamlit.app/"
+DEFAULT_DASHBOARD_URL = ""
 
 
 class FeishuNotifier:
