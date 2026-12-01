@@ -77,7 +77,7 @@ def test_feishu_app_personal_card_and_dm():
     }
     card = client.build_personal_signal_card(
         display_name="Alice",
-        total_equity=100000.0,
+        total_equity=250000.0,
         instructions=instructions,
         positions=positions,
         latest_prices={"510300": 3.6, "518880": 5.45},
@@ -85,13 +85,11 @@ def test_feishu_app_personal_card_and_dm():
         health_records=None,
         run_mode="intraday",
     )
-    assert card["schema"] == "2.0"
-    elements = card["body"]["elements"]
-    forms = [e for e in elements if e.get("tag") == "form"]
-    assert len(forms) == 1
-    assert forms[0]["name"] == "quick_trade_form"
-    field_names = {e.get("name") for e in forms[0]["elements"]}
-    assert {"symbol", "side", "price", "shares", "trade_date", "submit_trade"}.issubset(field_names)
+    assert card["header"]["title"]["content"] == "AShareTrader · 每日信号"
+    assert "25万基准" in card["header"]["subtitle"]["content"]
+    note_blocks = [e for e in card["elements"] if e.get("tag") == "note"]
+    assert len(note_blocks) == 1
+    assert note_blocks[0]["elements"][0]["content"] == "TrendATR 模型 · 回复“记账”快捷记账交易"
 
     token_resp = MagicMock()
     token_resp.json.return_value = {"code": 0, "tenant_access_token": "t-mock", "expire": 7200}
