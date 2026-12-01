@@ -11,6 +11,7 @@ import pandas as pd
 from ashare_trader.models import (
     AccountState,
     DataHealthRecord,
+    FeishuAccessRequest,
     Position,
     TradeInstruction,
     TradeRecord,
@@ -78,6 +79,19 @@ class StorageBackend(ABC):
     @abstractmethod
     def upsert_user(self, user: UserAccount) -> None:
         """Create or update a user account."""
+
+    @abstractmethod
+    def bind_user_feishu(self, user_id: str, feishu_open_id: str | None) -> None:
+        """Bind or unbind a Feishu open_id on an existing user account."""
+
+    # --- Feishu DM Access Requests ---
+    @abstractmethod
+    def load_feishu_requests(self, status: str | None = None) -> list[FeishuAccessRequest]:
+        """Load Feishu DM access requests, optionally filtered by status."""
+
+    @abstractmethod
+    def upsert_feishu_request(self, req: FeishuAccessRequest) -> None:
+        """Create or update a Feishu DM access request."""
 
     # --- Ledger (Account, Positions, Trades - isolated by user_id) ---
     @abstractmethod

@@ -103,6 +103,21 @@ class UserAccount:
     password_hash: str = ""
     is_active: bool = True
     created_at: datetime | None = None
+    feishu_open_id: str | None = None
+
+
+@dataclass
+class FeishuAccessRequest:
+    """Pending or reviewed DM access request from a Feishu user."""
+
+    open_id: str
+    feishu_name: str = ""
+    status: Literal["pending", "approved", "rejected", "revoked"] = "pending"
+    linked_user_id: str | None = None
+    last_message: str | None = None
+    requested_at: datetime | None = None
+    reviewed_at: datetime | None = None
+    reviewed_by: str | None = None
 
 
 @dataclass

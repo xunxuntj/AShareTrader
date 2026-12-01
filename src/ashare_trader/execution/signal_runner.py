@@ -115,6 +115,68 @@ def compute_suggested_shares(
     return 0
 
 
+def personalize_instructions_for_user(
+    shared_instructions: list[TradeInstruction],
+    ledger: LedgerService,
+    latest_prices: dict[str, float],
+    lot_size: int = 100,
+    rebalance_threshold: float = 0.02,
+) -> tuple[list[TradeInstruction], dict[str, Any], float]:
+    """Personalize shared model target weights into exact per-user BUY/SELL/HOLD and lot-rounded shares."""
+    positions = ledger.get_positions()
+    total_eq = ledger.total_equity(latest_prices)
+    current_weights = {
+        sym: (pos.shares * latest_prices.get(sym, pos.avg_cost)) / total_eq
+        for sym, pos in positions.items()
+        if total_eq > 0 and pos.shares > 0
+    }
+    shared_map = {ins.symbol: ins for ins in shared_instructions}
+    involved = sorted(set(current_weights.keys()) | set(shared_map.keys()))
+    ref_ins = shared_instructions[0] if shared_instructions else None
+
+    out: list[TradeInstruction] = []
+    for sym in involved:
+        base = shared_map.get(sym)
+        cur_w = current_weights.get(sym, 0.0)
+        cur_sh = positions[sym].shares if sym in positions else 0
+        tgt_w = base.target_weight if base else 0.0
+        px = (base.ref_price if base and base.ref_price else None) or latest_prices.get(sym)
+        stop_px = base.stop_loss_price if base else (positions[sym].stop_loss_price if sym in positions else None)
+        diff_w = tgt_w - cur_w
+
+        if tgt_w <= 1e-4 and cur_sh > 0:
+            action = "SELL"
+            sugg_shares = int(cur_sh)
+        elif diff_w > rebalance_threshold:
+            sugg_shares = compute_suggested_shares("BUY", tgt_w, cur_sh, total_eq, px, lot_size=lot_size)
+            action = "BUY" if sugg_shares > 0 else "HOLD"
+        elif diff_w < -rebalance_threshold and cur_sh > 0:
+            sugg_shares = compute_suggested_shares("SELL", tgt_w, cur_sh, total_eq, px, lot_size=lot_size)
+            action = "SELL" if sugg_shares > 0 else "HOLD"
+        else:
+            action = "HOLD"
+            sugg_shares = 0
+
+        if base is None and cur_sh <= 0:
+            continue
+
+        out.append(
+            TradeInstruction(
+                signal_date=base.signal_date if base else ref_ins.signal_date,  # type: ignore[union-attr]
+                run_mode=base.run_mode if base else ref_ins.run_mode,  # type: ignore[union-attr]
+                strategy_name=base.strategy_name if base else ref_ins.strategy_name,  # type: ignore[union-attr]
+                symbol=sym,
+                action=action,  # type: ignore[arg-type]
+                target_weight=round(tgt_w, 4),
+                ref_price=round(px, 4) if px is not None else None,
+                stop_loss_price=stop_px,
+                suggested_shares=sugg_shares,
+                reason=base.reason if base else "退出目标组合",
+            )
+        )
+    return out, positions, total_eq
+
+
 def run_shared_model_signal(
     storage: StorageBackend,
     universe: UniverseConfig,

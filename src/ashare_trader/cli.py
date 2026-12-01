@@ -17,8 +17,13 @@ from ashare_trader.config_loader import (
 from ashare_trader.data.calendar import cn_today, is_cn_trading_day
 from ashare_trader.data.manager import DataManager
 from ashare_trader.execution.broker import ManualPaperBroker
-from ashare_trader.execution.signal_runner import build_default_strategies, run_shared_model_signal
-from ashare_trader.notify.feishu import FeishuNotifier
+from ashare_trader.execution.ledger import LedgerService
+from ashare_trader.execution.signal_runner import (
+    build_default_strategies,
+    personalize_instructions_for_user,
+    run_shared_model_signal,
+)
+from ashare_trader.notify.feishu import FeishuAppClient, FeishuNotifier
 from ashare_trader.research.validator import run_strategy_benchmark
 from ashare_trader.storage.factory import create_storage
 
@@ -142,6 +147,7 @@ def cmd_daily_run(args: argparse.Namespace) -> None:
     # Feishu notification policy:
     # - Always notify on intraday (14:35)
     # - On EOD (16:30), notify only on data failure, force_notify, OR signal reversal vs intraday
+    app_client = FeishuAppClient()
     notifier = FeishuNotifier()
     has_failure = any(h.status == "failed" for h in health)
     signal_reversed = False
@@ -160,18 +166,45 @@ def cmd_daily_run(args: argparse.Namespace) -> None:
     should_notify = args.send_feishu and (
         args.mode == "intraday" or has_failure or signal_reversed or args.force_notify
     )
-    if should_notify and notifier.is_configured and not args.dry_run:
-        # Shared group broadcast does not expose any single user's private positions
-        card = notifier.build_signal_card(
-            instructions=instructions,
-            positions={},
-            latest_prices=latest_prices,
-            asset_map=universe.asset_map,
-            health_records=health,
-            run_mode=args.mode,
-        )
-        notifier.send_card(card)
-        print("[daily-run] Feishu card sent successfully.")
+    if should_notify and not args.dry_run:
+        if app_client.is_configured:
+            users = storage.load_users()
+            recipients = [u for u in users if u.is_active and u.feishu_open_id]
+            sent = 0
+            for user in recipients:
+                ledger = LedgerService(storage, user_id=user.user_id)
+                user_ins, user_pos, user_eq = personalize_instructions_for_user(
+                    shared_instructions=instructions,
+                    ledger=ledger,
+                    latest_prices=latest_prices,
+                    lot_size=bt_cfg.lot_size,
+                    rebalance_threshold=bt_cfg.rebalance_threshold,
+                )
+                card = app_client.build_personal_signal_card(
+                    display_name=user.display_name,
+                    total_equity=user_eq,
+                    instructions=user_ins,
+                    positions=user_pos,
+                    latest_prices=latest_prices,
+                    asset_map=universe.asset_map,
+                    health_records=health,
+                    run_mode=args.mode,
+                )
+                app_client.send_card_to_user(str(user.feishu_open_id), card)
+                sent += 1
+            print(f"[daily-run] Feishu personal DM cards sent to {sent} approved user(s).")
+        elif notifier.is_configured:
+            # Legacy fallback: shared group broadcast does not expose any single user's private positions
+            card = notifier.build_signal_card(
+                instructions=instructions,
+                positions={},
+                latest_prices=latest_prices,
+                asset_map=universe.asset_map,
+                health_records=health,
+                run_mode=args.mode,
+            )
+            notifier.send_card(card)
+            print("[daily-run] Feishu group webhook card sent successfully.")
 
 
 def build_parser() -> argparse.ArgumentParser:

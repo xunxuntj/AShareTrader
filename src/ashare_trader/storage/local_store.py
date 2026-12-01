@@ -13,6 +13,7 @@ import pandas as pd
 from ashare_trader.models import (
     AccountState,
     DataHealthRecord,
+    FeishuAccessRequest,
     Position,
     TradeInstruction,
     TradeRecord,
@@ -75,7 +76,18 @@ class LocalStorage(StorageBackend):
                     role            TEXT NOT NULL DEFAULT 'user',
                     password_hash   TEXT NOT NULL,
                     is_active       INTEGER NOT NULL DEFAULT 1,
+                    feishu_open_id  TEXT UNIQUE,
                     created_at      TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS feishu_access_requests (
+                    open_id         TEXT PRIMARY KEY,
+                    feishu_name     TEXT NOT NULL DEFAULT '',
+                    status          TEXT NOT NULL DEFAULT 'pending',
+                    linked_user_id  TEXT,
+                    last_message    TEXT,
+                    requested_at    TEXT NOT NULL,
+                    reviewed_at     TEXT,
+                    reviewed_by     TEXT
                 );
                 CREATE TABLE IF NOT EXISTS ledger_account (
                     user_id         TEXT PRIMARY KEY,
@@ -116,6 +128,10 @@ class LocalStorage(StorageBackend):
                 );
                 """
             )
+            # Safe migration for existing local SQLite databases without feishu_open_id
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(app_users)").fetchall()}
+            if "feishu_open_id" not in cols:
+                conn.execute("ALTER TABLE app_users ADD COLUMN feishu_open_id TEXT")
             now_iso = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 """
@@ -306,6 +322,7 @@ class LocalStorage(StorageBackend):
                 password_hash=r["password_hash"],
                 is_active=bool(r["is_active"]),
                 created_at=datetime.fromisoformat(r["created_at"]),
+                feishu_open_id=r["feishu_open_id"],
             )
             for r in rows
         ]
@@ -322,20 +339,23 @@ class LocalStorage(StorageBackend):
             password_hash=r["password_hash"],
             is_active=bool(r["is_active"]),
             created_at=datetime.fromisoformat(r["created_at"]),
+            feishu_open_id=r["feishu_open_id"],
         )
 
     def upsert_user(self, user: UserAccount) -> None:
         now_iso = datetime.now(timezone.utc).isoformat()
+        clean_oid = user.feishu_open_id.strip() if user.feishu_open_id else None
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO app_users (user_id, display_name, role, password_hash, is_active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO app_users (user_id, display_name, role, password_hash, is_active, feishu_open_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     role = excluded.role,
                     password_hash = excluded.password_hash,
-                    is_active = excluded.is_active
+                    is_active = excluded.is_active,
+                    feishu_open_id = excluded.feishu_open_id
                 """,
                 (
                     user.user_id,
@@ -343,7 +363,68 @@ class LocalStorage(StorageBackend):
                     user.role,
                     user.password_hash,
                     1 if user.is_active else 0,
+                    clean_oid or None,
                     (user.created_at.isoformat() if user.created_at else now_iso),
+                ),
+            )
+
+    def bind_user_feishu(self, user_id: str, feishu_open_id: str | None) -> None:
+        clean_oid = feishu_open_id.strip() if feishu_open_id else None
+        with self._connect() as conn:
+            if clean_oid:
+                conn.execute("UPDATE app_users SET feishu_open_id = NULL WHERE feishu_open_id = ?", (clean_oid,))
+            conn.execute("UPDATE app_users SET feishu_open_id = ? WHERE user_id = ?", (clean_oid or None, user_id))
+
+    def load_feishu_requests(self, status: str | None = None) -> list[FeishuAccessRequest]:
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM feishu_access_requests WHERE status = ? ORDER BY requested_at DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM feishu_access_requests ORDER BY requested_at DESC"
+                ).fetchall()
+        return [
+            FeishuAccessRequest(
+                open_id=r["open_id"],
+                feishu_name=r["feishu_name"] or "",
+                status=r["status"],
+                linked_user_id=r["linked_user_id"],
+                last_message=r["last_message"],
+                requested_at=datetime.fromisoformat(r["requested_at"]) if r["requested_at"] else None,
+                reviewed_at=datetime.fromisoformat(r["reviewed_at"]) if r["reviewed_at"] else None,
+                reviewed_by=r["reviewed_by"],
+            )
+            for r in rows
+        ]
+
+    def upsert_feishu_request(self, req: FeishuAccessRequest) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO feishu_access_requests
+                    (open_id, feishu_name, status, linked_user_id, last_message, requested_at, reviewed_at, reviewed_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(open_id) DO UPDATE SET
+                    feishu_name = excluded.feishu_name,
+                    status = excluded.status,
+                    linked_user_id = excluded.linked_user_id,
+                    last_message = excluded.last_message,
+                    reviewed_at = excluded.reviewed_at,
+                    reviewed_by = excluded.reviewed_by
+                """,
+                (
+                    req.open_id,
+                    req.feishu_name,
+                    req.status,
+                    req.linked_user_id,
+                    req.last_message,
+                    req.requested_at.isoformat() if req.requested_at else now_iso,
+                    req.reviewed_at.isoformat() if req.reviewed_at else None,
+                    req.reviewed_by,
                 ),
             )
 

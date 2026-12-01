@@ -52,13 +52,28 @@ CREATE INDEX IF NOT EXISTS idx_daily_signals_date ON public.daily_signals (signa
 
 -- 4. Application users (~10-member lightweight team management)
 CREATE TABLE IF NOT EXISTS public.app_users (
-    user_id       TEXT PRIMARY KEY,
-    display_name  TEXT NOT NULL,
-    role          TEXT NOT NULL CHECK (role IN ('admin', 'user')) DEFAULT 'user',
-    password_hash TEXT NOT NULL,
-    is_active     BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    user_id        TEXT PRIMARY KEY,
+    display_name   TEXT NOT NULL,
+    role           TEXT NOT NULL CHECK (role IN ('admin', 'user')) DEFAULT 'user',
+    password_hash  TEXT NOT NULL,
+    is_active      BOOLEAN NOT NULL DEFAULT TRUE,
+    feishu_open_id TEXT UNIQUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 4b. Feishu bot DM access approval queue
+CREATE TABLE IF NOT EXISTS public.feishu_access_requests (
+    open_id        TEXT PRIMARY KEY,
+    feishu_name    TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'revoked')) DEFAULT 'pending',
+    linked_user_id TEXT,
+    last_message   TEXT,
+    requested_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reviewed_at    TIMESTAMPTZ,
+    reviewed_by    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_feishu_access_status ON public.feishu_access_requests (status, requested_at DESC);
 
 -- 5. Per-user account cash & initial capital state
 CREATE TABLE IF NOT EXISTS public.ledger_account (
@@ -114,6 +129,7 @@ ALTER TABLE public.market_bars ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.data_health_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.daily_signals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.feishu_access_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ledger_account ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ledger_positions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ledger_trades ENABLE ROW LEVEL SECURITY;

@@ -1,0 +1,5 @@
+# Supabase Edge Functions configuration
+[functions.feishu-bot]
+# Feishu Open Platform webhooks do not send Supabase JWTs; verification is enforced
+# inside the function via FEISHU_VERIFICATION_TOKEN.
+verify_jwt = false

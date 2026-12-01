@@ -10,6 +10,7 @@ import pandas as pd
 from ashare_trader.models import (
     AccountState,
     DataHealthRecord,
+    FeishuAccessRequest,
     Position,
     TradeInstruction,
     TradeRecord,
@@ -219,6 +220,7 @@ class SupabaseStorage(StorageBackend):
                 created_at=datetime.fromisoformat(str(r["created_at"]).replace("Z", "+00:00"))
                 if r.get("created_at")
                 else None,
+                feishu_open_id=r.get("feishu_open_id"),
             )
             for r in (resp.data or [])
         ]
@@ -238,18 +240,67 @@ class SupabaseStorage(StorageBackend):
             created_at=datetime.fromisoformat(str(r["created_at"]).replace("Z", "+00:00"))
             if r.get("created_at")
             else None,
+            feishu_open_id=r.get("feishu_open_id"),
         )
 
     def upsert_user(self, user: UserAccount) -> None:
-        self.client.table("app_users").upsert(
+        payload: dict[str, Any] = {
+            "user_id": user.user_id,
+            "display_name": user.display_name,
+            "role": user.role,
+            "password_hash": user.password_hash,
+            "is_active": bool(user.is_active),
+        }
+        if user.feishu_open_id is not None:
+            payload["feishu_open_id"] = user.feishu_open_id.strip() or None
+        self.client.table("app_users").upsert(payload, on_conflict="user_id").execute()
+
+    def bind_user_feishu(self, user_id: str, feishu_open_id: str | None) -> None:
+        clean_oid = feishu_open_id.strip() if feishu_open_id else None
+        if clean_oid:
+            self.client.table("app_users").update({"feishu_open_id": None}).eq("feishu_open_id", clean_oid).execute()
+        self.client.table("app_users").update({"feishu_open_id": clean_oid or None}).eq("user_id", user_id).execute()
+
+    def load_feishu_requests(self, status: str | None = None) -> list[FeishuAccessRequest]:
+        try:
+            query = self.client.table("feishu_access_requests").select("*").order("requested_at", desc=True)
+            if status:
+                query = query.eq("status", status)
+            resp = query.execute()
+        except Exception:  # noqa: BLE001
+            return []
+        return [
+            FeishuAccessRequest(
+                open_id=r["open_id"],
+                feishu_name=r.get("feishu_name") or "",
+                status=r.get("status", "pending"),
+                linked_user_id=r.get("linked_user_id"),
+                last_message=r.get("last_message"),
+                requested_at=datetime.fromisoformat(str(r["requested_at"]).replace("Z", "+00:00"))
+                if r.get("requested_at")
+                else None,
+                reviewed_at=datetime.fromisoformat(str(r["reviewed_at"]).replace("Z", "+00:00"))
+                if r.get("reviewed_at")
+                else None,
+                reviewed_by=r.get("reviewed_by"),
+            )
+            for r in (resp.data or [])
+        ]
+
+    def upsert_feishu_request(self, req: FeishuAccessRequest) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self.client.table("feishu_access_requests").upsert(
             {
-                "user_id": user.user_id,
-                "display_name": user.display_name,
-                "role": user.role,
-                "password_hash": user.password_hash,
-                "is_active": bool(user.is_active),
+                "open_id": req.open_id,
+                "feishu_name": req.feishu_name,
+                "status": req.status,
+                "linked_user_id": req.linked_user_id,
+                "last_message": req.last_message,
+                "requested_at": req.requested_at.isoformat() if req.requested_at else now_iso,
+                "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
+                "reviewed_by": req.reviewed_by,
             },
-            on_conflict="user_id",
+            on_conflict="open_id",
         ).execute()
 
     def load_account(self, account_id: str = "admin") -> AccountState:

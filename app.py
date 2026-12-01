@@ -32,10 +32,11 @@ from ashare_trader.execution.ledger import LedgerService, compute_live_equity_cu
 from ashare_trader.execution.signal_runner import (
     compute_entry_guidance,
     compute_suggested_shares,
+    personalize_instructions_for_user,
     run_shared_model_signal,
 )
-from ashare_trader.models import UserAccount
-from ashare_trader.notify.feishu import FeishuNotifier
+from ashare_trader.models import FeishuAccessRequest, UserAccount
+from ashare_trader.notify.feishu import FeishuAppClient, FeishuNotifier
 from ashare_trader.research_links import resolve_fullscanner_link
 from ashare_trader.storage.factory import create_storage
 
@@ -366,7 +367,16 @@ CHART_PALETTE = ["#D4A359", "#36B37E", "#60A5FA", "#C084FC", "#7E8796"]
 
 def _inject_secrets_to_env() -> None:
     try:
-        for key in ["SUPABASE_URL", "SUPABASE_KEY", "FEISHU_WEBHOOK_URL", "FEISHU_SECRET", "DASHBOARD_URL", "APP_PASSWORD"]:
+        for key in [
+            "SUPABASE_URL",
+            "SUPABASE_KEY",
+            "FEISHU_APP_ID",
+            "FEISHU_APP_SECRET",
+            "FEISHU_WEBHOOK_URL",
+            "FEISHU_SECRET",
+            "DASHBOARD_URL",
+            "APP_PASSWORD",
+        ]:
             if key not in os.environ and key in st.secrets:
                 os.environ[key] = str(st.secrets[key])
     except Exception:  # noqa: BLE001
@@ -805,8 +815,41 @@ if page == "交易终端":
                 except Exception as exc:  # noqa: BLE001
                     st.error(f"计算失败：{exc}")
         with act_c2:
+            app_client = FeishuAppClient()
             notifier = FeishuNotifier()
-            if notifier.is_configured and st.button("群发测试飞书", use_container_width=True):
+            if app_client.is_configured and auth_user.feishu_open_id:
+                if st.button("私发测试飞书", use_container_width=True):
+                    try:
+                        ins, lp = run_shared_model_signal(
+                            storage=storage,
+                            universe=universe,
+                            strat_cfg=strat_cfg,
+                            run_mode="intraday",
+                            persist=False,
+                        )
+                        my_ledger = LedgerService(storage, user_id=auth_user.user_id)
+                        u_ins, u_pos, u_eq = personalize_instructions_for_user(
+                            shared_instructions=ins,
+                            ledger=my_ledger,
+                            latest_prices=lp,
+                            lot_size=bt_cfg.lot_size,
+                            rebalance_threshold=bt_cfg.rebalance_threshold,
+                        )
+                        card = app_client.build_personal_signal_card(
+                            display_name=auth_user.display_name,
+                            total_equity=u_eq,
+                            instructions=u_ins,
+                            positions=u_pos,
+                            latest_prices=lp,
+                            asset_map=asset_map,
+                            health_records=None,
+                            run_mode="intraday",
+                        )
+                        app_client.send_card_to_user(auth_user.feishu_open_id, card)
+                        st.success("专属测试卡片已私发至你的飞书")
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(f"发送失败：{exc}")
+            elif notifier.is_configured and st.button("群发测试飞书", use_container_width=True):
                 try:
                     ins, lp = run_shared_model_signal(
                         storage=storage,
@@ -1073,7 +1116,9 @@ elif page == "团队总览与管理" and is_admin:
         ]
     )
 
-    tab_overview, tab_create, tab_manage = st.tabs(["全员绩效与执行排行", "新增用户", "密码重置与启停"])
+    tab_overview, tab_feishu, tab_create, tab_manage = st.tabs(
+        ["全员绩效与执行排行", "飞书审批与绑定", "新增用户", "密码重置与启停"]
+    )
 
     with tab_overview:
         if team_df.empty:
@@ -1112,6 +1157,80 @@ elif page == "团队总览与管理" and is_admin:
                 fig_team = _style_plotly(fig_team, "全员实盘收益率对比 (%)", "", height=max(240, 46 * len(team_df)))
                 fig_team.update_layout(showlegend=False, margin={"l": 16, "r": 64, "t": 46, "b": 24})
                 st.plotly_chart(fig_team, use_container_width=True)
+
+    with tab_feishu:
+        pending_reqs = storage.load_feishu_requests(status="pending")
+        if pending_reqs:
+            st.markdown(f"#### 待审批申请（{len(pending_reqs)}）")
+            unbound_users = [u for u in users_list if not u.feishu_open_id]
+            for idx, req in enumerate(pending_reqs):
+                with st.container(border=True):
+                    fc1, fc2 = st.columns([2, 3])
+                    fc1.markdown(
+                        f"**{req.feishu_name or '未获取昵称'}**  \n"
+                        f"`{req.open_id}`  \n"
+                        f"留言：{req.last_message or '—'}"
+                    )
+                    bind_choices = [u.user_id for u in unbound_users] + [u.user_id for u in users_list if u.feishu_open_id]
+                    target_bind = fc2.selectbox(
+                        "绑定至账号",
+                        bind_choices,
+                        key=f"fs_bind_{idx}",
+                        format_func=lambda k: f"{u_map_all[k].display_name} ({k})" if (u_map_all := {u.user_id: u for u in users_list}) and k in u_map_all else k,
+                    )
+                    b1, b2 = fc2.columns(2)
+                    if b1.button("批准并绑定", key=f"fs_ok_{idx}", type="primary", use_container_width=True):
+                        storage.bind_user_feishu(target_bind, req.open_id)
+                        req.status = "approved"
+                        req.linked_user_id = target_bind
+                        req.reviewed_at = datetime.now(timezone.utc)
+                        req.reviewed_by = auth_user.user_id
+                        storage.upsert_feishu_request(req)
+                        st.cache_data.clear()
+                        st.success(f"已批准并绑定至 `{target_bind}`")
+                        st.rerun()
+                    if b2.button("拒绝", key=f"fs_rej_{idx}", use_container_width=True):
+                        req.status = "rejected"
+                        req.reviewed_at = datetime.now(timezone.utc)
+                        req.reviewed_by = auth_user.user_id
+                        storage.upsert_feishu_request(req)
+                        st.cache_data.clear()
+                        st.info("已拒绝该申请")
+                        st.rerun()
+        else:
+            st.caption("暂无待审批的飞书私聊申请。新成员私聊机器人后，申请会自动出现在这里并同步推送至你的飞书。")
+
+        st.markdown("#### 成员飞书绑定")
+        bind_rows = [
+            {
+                "账号": f"{u.display_name} ({u.user_id})",
+                "角色": u.role,
+                "状态": "启用" if u.is_active else "停用",
+                "飞书 open_id": u.feishu_open_id or "未绑定",
+            }
+            for u in users_list
+        ]
+        st.dataframe(pd.DataFrame(bind_rows), use_container_width=True, hide_index=True)
+
+        if users_list:
+            u_map_fs = {u.user_id: u for u in users_list}
+            with st.form("feishu_bind_form", border=True):
+                bf1, bf2 = st.columns([1, 2])
+                sel_uid = bf1.selectbox(
+                    "选择账号",
+                    list(u_map_fs.keys()),
+                    format_func=lambda k: f"{u_map_fs[k].display_name} ({k})",
+                )
+                oid_val = bf2.text_input(
+                    "飞书 open_id（留空并提交即解绑）",
+                    value=u_map_fs[sel_uid].feishu_open_id or "",
+                    placeholder="例如 ou_xxxxxxxxxxxxxxxx",
+                )
+                if st.form_submit_button("保存绑定", type="primary", use_container_width=True):
+                    storage.bind_user_feishu(sel_uid, oid_val.strip() or None)
+                    st.cache_data.clear()
+                    st.success(f"已更新 `{sel_uid}` 的飞书绑定")
+                    st.rerun()
 
     with tab_create:
         with st.form("create_user_form", border=True):
