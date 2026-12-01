@@ -817,38 +817,44 @@ if page == "交易终端":
         with act_c2:
             app_client = FeishuAppClient()
             notifier = FeishuNotifier()
-            if app_client.is_configured and auth_user.feishu_open_id:
-                if st.button("私发测试飞书", use_container_width=True):
-                    try:
-                        ins, lp = run_shared_model_signal(
-                            storage=storage,
-                            universe=universe,
-                            strat_cfg=strat_cfg,
-                            run_mode="intraday",
-                            persist=False,
-                        )
-                        my_ledger = LedgerService(storage, user_id=auth_user.user_id)
-                        u_ins, u_pos, u_eq = personalize_instructions_for_user(
-                            shared_instructions=ins,
-                            ledger=my_ledger,
-                            latest_prices=lp,
-                            lot_size=bt_cfg.lot_size,
-                            rebalance_threshold=bt_cfg.rebalance_threshold,
-                        )
-                        card = app_client.build_personal_signal_card(
-                            display_name=auth_user.display_name,
-                            total_equity=u_eq,
-                            instructions=u_ins,
-                            positions=u_pos,
-                            latest_prices=lp,
-                            asset_map=asset_map,
-                            health_records=None,
-                            run_mode="intraday",
-                        )
-                        app_client.send_card_to_user(auth_user.feishu_open_id, card)
-                        st.success("专属测试卡片已私发至你的飞书")
-                    except Exception as exc:  # noqa: BLE001
-                        st.error(f"发送失败：{exc}")
+            if app_client.is_configured:
+                fresh_user = storage.get_user(auth_user.user_id) or auth_user
+                if fresh_user.feishu_open_id != auth_user.feishu_open_id:
+                    st.session_state["auth_user"] = fresh_user
+                if fresh_user.feishu_open_id:
+                    if st.button("私发测试飞书", use_container_width=True):
+                        try:
+                            ins, lp = run_shared_model_signal(
+                                storage=storage,
+                                universe=universe,
+                                strat_cfg=strat_cfg,
+                                run_mode="intraday",
+                                persist=False,
+                            )
+                            my_ledger = LedgerService(storage, user_id=fresh_user.user_id)
+                            u_ins, u_pos, u_eq = personalize_instructions_for_user(
+                                shared_instructions=ins,
+                                ledger=my_ledger,
+                                latest_prices=lp,
+                                lot_size=bt_cfg.lot_size,
+                                rebalance_threshold=bt_cfg.rebalance_threshold,
+                            )
+                            card = app_client.build_personal_signal_card(
+                                display_name=fresh_user.display_name,
+                                total_equity=u_eq,
+                                instructions=u_ins,
+                                positions=u_pos,
+                                latest_prices=lp,
+                                asset_map=asset_map,
+                                health_records=None,
+                                run_mode="intraday",
+                            )
+                            app_client.send_card_to_user(fresh_user.feishu_open_id, card)
+                            st.success("专属测试卡片已私发至你的飞书")
+                        except Exception as exc:  # noqa: BLE001
+                            st.error(f"发送失败：{exc}")
+                else:
+                    st.button("私发测试飞书（未绑定）", disabled=True, use_container_width=True)
             elif notifier.is_configured and st.button("群发测试飞书", use_container_width=True):
                 try:
                     ins, lp = run_shared_model_signal(
@@ -1228,6 +1234,10 @@ elif page == "团队总览与管理" and is_admin:
                 )
                 if st.form_submit_button("保存绑定", type="primary", use_container_width=True):
                     storage.bind_user_feishu(sel_uid, oid_val.strip() or None)
+                    if sel_uid == auth_user.user_id:
+                        refreshed = storage.get_user(auth_user.user_id)
+                        if refreshed is not None:
+                            st.session_state["auth_user"] = refreshed
                     st.cache_data.clear()
                     st.success(f"已更新 `{sel_uid}` 的飞书绑定")
                     st.rerun()
