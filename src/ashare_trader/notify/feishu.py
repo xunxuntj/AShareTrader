@@ -61,6 +61,7 @@ class FeishuNotifier:
         run_mode: str = "intraday",
         equity_label: str = "10万基准",
         footer_note: str | None = None,
+        include_quick_trade_btn: bool = False,
     ) -> dict[str, Any]:
         """Build a clean, structured Feishu interactive card using native column_set and semantic colors."""
         signal_date = instructions[0].signal_date.isoformat() if instructions else "N/A"
@@ -235,20 +236,27 @@ class FeishuNotifier:
             elements.append({"tag": "markdown", "content": "**持仓止损**\n" + "\n".join(stop_lines)})
 
         elements.append({"tag": "hr"})
-        if self.dashboard_url:
-            elements.append(
+        actions: list[dict[str, Any]] = []
+        if include_quick_trade_btn:
+            actions.append(
                 {
-                    "tag": "action",
-                    "actions": [
-                        {
-                            "tag": "button",
-                            "text": {"tag": "plain_text", "content": "查看个人份数 & 记账"},
-                            "type": "primary",
-                            "url": self.dashboard_url,
-                        }
-                    ],
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": "快捷记账"},
+                    "type": "primary",
+                    "value": {"action": "open_quick_trade"},
                 }
             )
+        if self.dashboard_url:
+            actions.append(
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": "查看个人份数 & 记账"},
+                    "type": "default" if include_quick_trade_btn else "primary",
+                    "url": self.dashboard_url,
+                }
+            )
+        if actions:
+            elements.append({"tag": "action", "actions": actions})
 
         note_text = (
             footer_note
@@ -382,6 +390,7 @@ class FeishuAppClient:
             run_mode=run_mode,
             equity_label=_format_equity_basis(total_equity),
             footer_note="TrendATR 模型 · 回复“记账”快捷记账交易",
+            include_quick_trade_btn=True,
         )
         return payload["card"]
 

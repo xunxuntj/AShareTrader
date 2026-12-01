@@ -90,6 +90,10 @@ def test_feishu_app_personal_card_and_dm():
     note_blocks = [e for e in card["elements"] if e.get("tag") == "note"]
     assert len(note_blocks) == 1
     assert note_blocks[0]["elements"][0]["content"] == "TrendATR 模型 · 回复“记账”快捷记账交易"
+    action_blocks = [e for e in card["elements"] if e.get("tag") == "action"]
+    assert len(action_blocks) == 1
+    btn_labels = [b["text"]["content"] for b in action_blocks[0]["actions"]]
+    assert "快捷记账" in btn_labels and "查看个人份数 & 记账" in btn_labels
 
     token_resp = MagicMock()
     token_resp.json.return_value = {"code": 0, "tenant_access_token": "t-mock", "expire": 7200}
